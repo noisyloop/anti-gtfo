@@ -1,13 +1,34 @@
 # anti-gtfo
 
-A small, local, **passive BLE counter-surveillance scanner** for personal safety. It listens to
-Bluetooth Low Energy advertisements around you and highlights devices that look like smart glasses,
-unknown devices that sit close to you for a long time, and devices that keep turning up as you move.
+A small, local **counter-surveillance scanner** for personal safety. It listens to Bluetooth Low Energy
+(BLE) advertisements, and optionally nearby Wi-Fi access points, and highlights:
 
-- No API, no account, no network. It only talks to your OS Bluetooth stack (via [`bleak`](https://github.com/hbldh/bleak)).
+- devices that look like **smart glasses**,
+- **trackers** (AirTag / Find My, Tile, Google, Samsung) that stay close or keep turning up as you move,
+- **unknown devices** that sit very close to you for a long time,
+- anything **following you** across different places.
+
+It also labels every device it sees (TV, watch, toothbrush, ...) and has an inspect view for checking
+your own gear.
+
+- No API, no account, no network. It talks to your OS Bluetooth stack (via [`bleak`](https://github.com/hbldh/bleak))
+  and, with `--wifi`, your OS Wi-Fi scan tool.
 - Never connects to, pairs with, or writes to any device.
 - No database. Scan data lives in memory and is wiped on exit. The only file it will ever write is an
   optional config, and only if you run `--init-config`.
+
+### What it is for, and what it is not
+
+The **behavior** detections (following, lingering, tracker close by, glasses signals) are the protective
+part. The **device labels** are for identification and inspection only: more labels do not make you safer.
+It cannot see what a device or its app does with your data. A toothbrush that sends your location to a
+server does so over your phone's internet connection, which a Bluetooth scanner never sees. For that,
+audit app permissions and watch network traffic (router/DNS logs).
+
+### Status
+
+Unit-tested (`pytest tests`) and exercised with `--demo`. It has **not** been run against real Bluetooth or
+Wi-Fi hardware yet, so expect rough edges on first use per OS. Some catalog signatures are unverified.
 
 ## Install
 
@@ -20,6 +41,7 @@ python main.py
 ```
 
 Try it without Bluetooth hardware: `python main.py --demo` (simulated devices and alerts).
+Add nearby Wi-Fi access points: `python main.py --wifi` (see the Wi-Fi section).
 
 ### Per-OS notes
 
@@ -55,7 +77,7 @@ python main.py [--config FILE] [--close-rssi -50] [--linger-seconds 120] [--bell
 | q / Ctrl-C | quit (memory wiped) |
 
 The table shows name, manufacturer ID + vendor, service UUIDs, smoothed RSSI, estimated distance in **feet**,
-first/last seen, glasses confidence (possible / likely / strong), flags (GLASSES / LINGER / FOLLOW), and the
+first/last seen, glasses confidence (possible / likely / strong), a Type label, flags (GLASSES / LINGER / FOLLOW / TRACKER / PRIVACY), and the
 device **fingerprint** (FP).
 
 ### Detections
