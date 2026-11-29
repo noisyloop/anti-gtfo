@@ -1,2 +1,147 @@
 # anti-gtfo
-anti-gtfo is The Watcher, for your safety and others.
+
+A small, local, **passive BLE counter-surveillance scanner** for personal safety. It listens to
+Bluetooth Low Energy advertisements around you and highlights devices that look like smart glasses,
+unknown devices that sit close to you for a long time, and devices that keep turning up as you move.
+
+- No API, no account, no network. It only talks to your OS Bluetooth stack (via [`bleak`](https://github.com/hbldh/bleak)).
+- Never connects to, pairs with, or writes to any device.
+- No database. Scan data lives in memory and is wiped on exit. The only file it will ever write is an
+  optional config, and only if you run `--init-config`.
+
+## Install
+
+Python 3.10+.
+
+```bash
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+python main.py
+```
+
+Try it without Bluetooth hardware: `python main.py --demo` (simulated devices and alerts).
+
+### Per-OS notes
+
+**Linux** — needs BlueZ (`bluetoothd` running) and a BLE adapter. Scanning over D-Bus usually works as
+a normal user on a desktop session. If you get permission errors, run with `sudo -E .venv/bin/python main.py`.
+Multiple adapters: `--adapter hci1`.
+
+**macOS** — the first run triggers a Bluetooth permission prompt for your terminal app. If you dismissed it:
+System Settings → Privacy & Security → Bluetooth → enable your terminal. macOS hides real MAC addresses
+(this is why devices are fingerprinted by payload, not MAC).
+
+**Windows 10+** — turn Bluetooth on and use a BLE-capable (4.0+) adapter. No admin needed. Use a normal
+terminal (Windows Terminal recommended) for the live UI.
+
+## Usage
+
+```
+python main.py [--config FILE] [--close-rssi -50] [--linger-seconds 120] [--bell]
+               [--passive] [--adapter hci0] [--demo] [--init-config]
+```
+
+| Key | Action |
+|---|---|
+| ↑ ↓ / j k | select device |
+| Enter / l | **locator mode** for the selected device (Esc/Enter to leave) |
+| n | mark "I moved to a new place" (helps following detection) |
+| i | ignore selected device for this session |
+| b | toggle terminal bell |
+| `[` `]` | lingering RSSI threshold −/+ 2 dBm |
+| `-` `=` | lingering time −/+ 30 s |
+| q / Ctrl-C | quit (memory wiped) |
+
+The table shows name, manufacturer ID + vendor, service UUIDs, smoothed RSSI, estimated distance in **feet**,
+first/last seen, glasses confidence (possible / likely / strong), flags (GLASSES / LINGER / FOLLOW), and the
+device **fingerprint** (FP).
+
+### Detections
+
+1. **Smart glasses** — scores manufacturer ID, service UUID, name pattern, and (only as a boost on top of
+   another signal) closeness. Meta (0x01AB, 0x058E), Luxottica (0x0D53), Snap (0x03C2), UUID 0xFD5F by default.
+   A manufacturer ID alone is only *possible*. False-positive guards: Quest/Oculus names are excluded, Apple
+   0x004C is never flagged on its own, and a device must be seen at least twice.
+2. **Unknown + close + lingering** — no recognised vendor, smoothed RSSI above the threshold (default −50 dBm,
+   about 3–6 ft with the default calibration) continuously for longer than the time (default 2 min).
+3. **Following** — a fingerprint seen in several *different surroundings* during one session. There is no GPS;
+   "surroundings" are inferred from how much of the visible device set changes (or press `n`). Fingerprints
+   shared by many simultaneous addresses (crowd devices like generic phones) are not flagged.
+4. **Locator** — large smoothed RSSI meter, distance in feet, sparkline, and WARMER/COLDER trend. RSSI is
+   smoothed with a Kalman filter.
+5. **Ignore list** — your own devices, never alerted (see config).
+
+Alerts show as a coloured row (yellow = possible, orange = likely, red = strong) and in the alerts panel;
+`--bell` / `b` adds a terminal bell for *likely* and above.
+
+## Config (optional)
+
+`python main.py --init-config` writes `./anti-gtfo.json` with every default. It is also picked up from the
+user config dir (`~/.config/anti-gtfo/config.json`, `~/Library/Application Support/anti-gtfo/config.json`,
+`%APPDATA%\anti-gtfo\config.json`), or pass `--config`. Your file is merged over the defaults; **lists
+replace** the default list, so copy the whole list when you edit one.
+
+### Add a signature
+
+```json
+{
+  "glasses": {
+    "manufacturers": [
+      {"id": "0x01AB", "label": "Meta Platforms", "weight": 35},
+      {"id": "0x1234", "label": "Some Glasses Co", "weight": 40}
+    ],
+    "service_uuids": [{"uuid": "0xFD5F", "label": "Meta service UUID", "weight": 25}],
+    "name_patterns": [{"pattern": "xreal|rokid", "label": "AR glasses name", "weight": 30}]
+  }
+}
+```
+
+Score = sum of matching signals (+10 if close). Defaults: possible ≥ 30, likely ≥ 55, strong ≥ 75.
+Add vendor names with `"vendors": {"0x1234": "Some Glasses Co"}`.
+
+### Ignore your own devices
+
+Copy the FP value from the table (or use a name substring):
+
+```json
+{ "ignore": ["a1b2c3d4e5", "name:my watch"] }
+```
+
+### Distance calibration
+
+`rssi_at_1m` (default −55) and `path_loss_exponent` (default 2.2) drive the feet estimate. Put a device
+about 3 ft away, read the dBm, and adjust `rssi_at_1m` until the distance looks right for *your* adapter.
+
+## Limitations
+
+- **RSSI is approximate.** Walls, bodies, pockets, antennas and orientation shift it by 10+ dB. Distance in
+  feet is a rough estimate, not a measurement. The locator's *trend* is more trustworthy than its number.
+- **Detection is not proof of recording.** A match means "a device advertises like smart glasses", nothing more.
+  Many Meta-ID devices are not glasses, and glasses can be off or idle.
+- **Devices that do not advertise will not appear** — including glasses that are powered off, recording
+  devices that are not Bluetooth, and Bluetooth devices that are connected and silent.
+- Fingerprints can collide (identical devices share one) or split (a device that changes its payload/name).
+  Apple/Samsung/Microsoft are fingerprinted by company ID only because their payloads vary per advert.
+- Following detection is a heuristic without location data and will miss a follower who stays out of range.
+- Default scanning is BLE *active* mode (sends scan requests to read names; still no connections). `--passive`
+  uses bleak's passive mode, which is not supported on macOS and needs a recent BlueZ on Linux.
+
+## Layout
+
+```
+main.py          entry point         engine.py     adverts → tracks → detectors → alerts
+config.py        defaults + JSON     alerts.py     alert dedupe/history
+ui.py            rich UI + keys      models.py     Advert, fingerprint, Kalman, distance
+scanner/         Source interface; ble.py (bleak), sim.py (--demo), wifi.py (v2 stub)
+detectors/       Detector interface; glasses, lingering, following
+survey.py, triangulation.py   v2 stubs
+tests/           pytest tests/
+```
+
+To add a source (e.g. Wi-Fi), implement `scanner.base.Source.run(emit)` and emit `Advert`s; no detector or
+UI code changes. To add a detector, subclass `detectors.base.Detector` and register it in
+`detectors/__init__.py`.
+
+## Roadmap (v2 stubs)
+
+Wi-Fi source (`scanner/wifi.py`), walk-survey heatmap (`survey.py`), multi-ESP32 triangulation (`triangulation.py`).
