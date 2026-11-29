@@ -45,6 +45,8 @@ python main.py [--config FILE] [--close-rssi -50] [--linger-seconds 120] [--bell
 |---|---|
 | ↑ ↓ / j k | select device |
 | Enter / l | **locator mode** for the selected device (Esc/Enter to leave) |
+| e | **inspect** selected device (UUIDs, raw payloads, what it claims to be) |
+| f | cycle filter (all / flagged / by device type) |
 | n | mark "I moved to a new place" (helps following detection) |
 | i | ignore selected device for this session |
 | b | toggle terminal bell |
@@ -73,6 +75,20 @@ device **fingerprint** (FP).
 
 Alerts show as a coloured row (yellow = possible, orange = likely, red = strong) and in the alerts panel;
 `--bell` / `b` adds a terminal bell for *likely* and above.
+
+### Device types
+
+Every device gets a **Type** label from a built-in catalog (`catalog.py`): AirTag/Find My, Tile, Google
+Find Hub and Samsung SmartTag trackers, smart TVs, computers, phones, watches/bands, earbuds, Oral-B and
+other smart toothbrushes, health sensors, Google/Apple/Samsung/Microsoft/Amazon devices, beacons.
+Trackers are flagged `TRACKER` and use stricter lingering/following rules (close for 1 min, or seen in
+2 surroundings). Toothbrushes and health devices are flagged `PRIVACY`.
+Signatures are best-effort; the Samsung SmartTag UUID is unverified and Google's tracker frame is only
+partly verified. Add or override rules under `"catalog"` in the config (yours are checked first).
+
+**What this can't tell you:** a Bluetooth advert shows a device exists and what it claims to be. It cannot
+show whether its app sends your location or data anywhere. For that, check the app's permissions and
+your network traffic.
 
 ## Config (optional)
 

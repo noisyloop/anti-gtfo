@@ -10,7 +10,7 @@ import sys
 import time
 from typing import Callable
 
-from models import Advert
+from models import APPLE, Advert, merge_apple
 from scanner.base import Source
 
 MERGE_TTL_S = 600
@@ -41,7 +41,8 @@ class BleSource(Source):
         m = self._merged.get(device.address)
         if m is None:
             m = self._merged[device.address] = _Merged()
-        m.mfr.update(adv.manufacturer_data)
+        for cid, payload in adv.manufacturer_data.items():
+            m.mfr[cid] = merge_apple(m.mfr[cid], payload) if cid == APPLE and cid in m.mfr else payload
         m.uuids.update(adv.service_uuids)
         m.sdata.update(adv.service_data)
         m.name = adv.local_name or m.name or device.name

@@ -10,6 +10,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from catalog import DEFAULT_CATALOG
+from classify import Rule
 from models import Level, short_uuid
 
 DEFAULT_CONFIG: dict = {
@@ -44,6 +46,10 @@ DEFAULT_CONFIG: dict = {
         # A signal from these never counts unless a different kind of signal also matches.
         "never_alone_manufacturers": ["0x004C"],
     },
+    # Location trackers (AirTag etc.): lower bar than unknown devices.
+    "tracker": {"rssi": -65, "seconds": 60, "follow_min_environments": 2},
+    # Extra catalog rules, checked before the built-in ones (see catalog.py for the format).
+    "catalog": [],
     "lingering": {"enabled": True, "rssi_threshold": -50, "seconds": 120},
     "following": {
         "enabled": True,
@@ -67,7 +73,7 @@ BUILTIN_VENDORS: dict[int, str] = {
     0x009E: "Bose", 0x00E0: "Google", 0x012D: "Sony", 0x0171: "Amazon",
     0x027D: "Huawei", 0x038F: "Xiaomi", 0x03C2: "Snap Inc.", 0x004C: "Apple",
     0x067C: "Tile", 0x01AB: "Meta Platforms", 0x058E: "Meta Platforms Tech.",
-    0x0D53: "Luxottica",
+    0x0D53: "Luxottica", 0x00DC: "Procter & Gamble (Oral-B)", 0x0157: "Huami (Amazfit)",
 }
 
 
@@ -126,6 +132,12 @@ class Config:
         self.linger_rssi = float(l["rssi_threshold"])
         self.linger_seconds = float(l["seconds"])
 
+        t = r["tracker"]
+        self.tracker_rssi = float(t["rssi"])
+        self.tracker_seconds = float(t["seconds"])
+        self.tracker_follow_env = int(t["follow_min_environments"])
+        self.rules = [Rule.from_dict(d) for d in list(r["catalog"]) + DEFAULT_CATALOG]
+
         f = r["following"]
         self.follow_enabled = bool(f["enabled"])
         self.follow_bin = float(f["bin_seconds"])
@@ -183,7 +195,7 @@ def load_config(path: Path | None) -> Config:
         return Config()
     try:
         return Config(json.loads(path.read_text(encoding="utf-8")))
-    except (json.JSONDecodeError, KeyError, ValueError, re.error) as e:
+    except (json.JSONDecodeError, KeyError, ValueError, TypeError, re.error) as e:
         raise SystemExit(f"invalid config {path}: {e}")
 
 

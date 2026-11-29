@@ -101,3 +101,75 @@ def test_service_uuid_signal_counts():
     t = feed(Engine(Config()), mfr={0x01AB: b"\x01"}, uuids=[FD5F], rssi=-90)
     assert t.service_uuids == ("fd5f",)
     assert level(t) == Level.LIKELY  # mfr 35 + uuid 25
+
+
+FINDMY = bytes([0x12, 0x19]) + bytes(25)
+
+
+def only(e):
+    return next(iter(e.tracks.values()))
+
+
+def test_airtag_classified_and_separate_fingerprint():
+    e = Engine(Config())
+    feed(e, addr="T", mfr={0x004C: FINDMY})
+    e.ingest(Advert(2000.0, "P", -60, None, {0x004C: bytes([0x10, 0x05, 1, 2, 3, 4, 5])}))
+    kinds = {t.cls.kind if t.cls else None for t in e.tracks.values()}
+    assert len(e.tracks) == 2 and kinds == {"tracker", "phone"}
+
+
+def test_apple_alternating_types_stay_one_fingerprint():
+    a = fingerprint(Advert(0, "A", -50, None, {0x004C: bytes([0x10, 0x01, 9])}), frozenset({0x004C}))
+    b = fingerprint(Advert(0, "A", -50, None, {0x004C: bytes([0x0C, 0x01, 9])}), frozenset({0x004C}))
+    assert a == b
+
+
+def test_merge_apple_union():
+    from models import apple_records, merge_apple
+    m = merge_apple(bytes([0x10, 0x01, 9]), bytes([0x07, 0x02, 1, 2]))
+    assert sorted(apple_records(m)) == [0x07, 0x10]
+
+
+def test_oral_b_privacy_not_unknown_linger():
+    e = Engine(Config({"lingering": {"seconds": 30}}))
+    t = feed(e, name="Oral-B Toothbrush", mfr={0x00DC: b"\x03V"}, rssi=-40, n=100)
+    assert t.cls.kind == "personal-care" and t.cls.risk == "privacy"
+    assert "linger" not in t.findings
+
+
+def test_name_classes():
+    for name, kind in [("[TV] Samsung 7 Series (55)", "tv"), ("Galaxy Watch5 (AB)", "wearable"),
+                       ("Meta Quest 3", "vr"), ("MacBook Pro", "computer")]:
+        assert feed(Engine(Config()), name=name, mfr={0x0075: b"\x01"}).cls.kind == kind, name
+
+
+def test_tile_service_uuid():
+    t = feed(Engine(Config()), uuids=["0000feed-0000-1000-8000-00805f9b34fb"])
+    assert t.cls.kind == "tracker"
+
+
+def test_google_fmdn_service_data():
+    e = Engine(Config())
+    for i in range(3):
+        e.ingest(Advert(1000.0 + i, "G", -60, None, {}, (), {"0000feaa-0000-1000-8000-00805f9b34fb": b"\x41" + bytes(20)}))
+    assert only(e).cls.kind == "tracker"
+
+
+def test_tracker_lingers_sooner_and_follows_with_two_epochs():
+    cfg = Config({"tracker": {"seconds": 30}, "following": {"bin_seconds": 10, "min_span_seconds": 60}})
+    e = Engine(cfg)
+    now = 0.0
+    for loc in range(2):
+        for _ in range(4):
+            for i in range(6):
+                e.ingest(Advert(now, f"L{loc}-{i}", -80, f"dev{loc}-{i}"))
+            e.ingest(Advert(now, f"TAG{loc}", -60, None, {0x004C: FINDMY}))
+            now += 10
+            e.tick(now)
+    tag = next(t for t in e.tracks.values() if t.cls and t.cls.kind == "tracker")
+    assert "follow" in tag.findings and "linger" in tag.findings
+
+
+def test_custom_catalog_rule_first():
+    cfg = Config({"catalog": [{"label": "My Gadget", "kind": "other", "manufacturer_id": "0x0075"}]})
+    assert feed(Engine(cfg), mfr={0x0075: b"\x01"}).cls.label == "My Gadget"
