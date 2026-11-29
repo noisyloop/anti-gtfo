@@ -2,6 +2,8 @@
 All state is in memory and dies with the process."""
 from __future__ import annotations
 
+from collections import deque
+
 from alerts import AlertManager
 from config import Config
 from detectors import default_detectors
@@ -10,12 +12,14 @@ from models import APPLE, Advert, Track, apple_records, fingerprint, short_uuid
 
 
 class EnvTracker:
-    """Infers 'location epochs' from churn in the visible device set."""
+    """Infers 'location epochs': a new epoch starts when the visible device set stops
+    resembling the one from two bins ago (two, because the bin that straddles a move
+    is a mix of old and new)."""
 
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
         self.epoch = 0
-        self.ref: set[str] = set()
+        self.hist: deque[set[str]] = deque(maxlen=2)
         self.cur: set[str] = set()
         self.bin_start: float | None = None
 
@@ -30,15 +34,14 @@ class EnvTracker:
 
     def _close(self, now: float, tracks: dict[str, Track]) -> None:
         # Crowd fingerprints (many identical devices, e.g. all iPhones) say nothing about place.
-        cur = {fp for fp in self.cur
-               if fp not in tracks or tracks[fp].concurrent_addresses(now) < self.cfg.follow_max_addr}
-        if (self.ref and len(cur) >= self.cfg.follow_min_devices
-                and len(cur & self.ref) / len(cur) < self.cfg.follow_overlap):
+        place = {fp for fp in self.cur
+                 if fp not in tracks or tracks[fp].concurrent_addresses(now) < self.cfg.follow_max_addr}
+        if (len(self.hist) == 2 and len(place) >= self.cfg.follow_min_devices
+                and len(place & self.hist[0]) / len(place) < self.cfg.follow_overlap):
             self.epoch += 1
-            self.ref = set()
-        self.ref |= cur
-        cur = self.cur
-        for fp in cur:
+            self.hist.clear()
+        self.hist.append(place)
+        for fp in self.cur:
             t = tracks.get(fp)
             if t:
                 t.epochs[self.epoch] = t.epochs.get(self.epoch, 0) + 1
@@ -47,7 +50,7 @@ class EnvTracker:
     def new_location(self, now: float, tracks: dict[str, Track]) -> None:
         self._close(now, tracks)
         self.epoch += 1
-        self.ref = set()
+        self.hist.clear()
 
 
 class Engine:

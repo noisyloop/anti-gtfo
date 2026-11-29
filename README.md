@@ -38,7 +38,7 @@ terminal (Windows Terminal recommended) for the live UI.
 
 ```
 python main.py [--config FILE] [--close-rssi -50] [--linger-seconds 120] [--bell]
-               [--passive] [--adapter hci0] [--demo] [--init-config]
+               [--wifi | --wifi-only] [--passive] [--adapter hci0] [--demo] [--init-config]
 ```
 
 | Key | Action |
@@ -90,6 +90,16 @@ partly verified. Add or override rules under `"catalog"` in the config (yours ar
 show whether its app sends your location or data anywhere. For that, check the app's permissions and
 your network traffic.
 
+### Wi-Fi (`--wifi`, `--wifi-only`)
+
+Adds nearby Wi-Fi **access points** (routers, phone hotspots, IoT/camera setup APs) as devices, using the
+OS scan tool: `nmcli` on Linux (NetworkManager), `netsh wlan` on Windows, `airport -s` on macOS (removed
+in macOS 14.4+, so it may not work there). No monitor mode or root. It cannot see client devices (phones,
+laptops) on a network. Detections work the same: an unknown AP that stays very close, or an AP/hotspot
+that keeps appearing across places. Your own router will look "lingering": add its FP to `ignore`.
+Wi-Fi signal and the feet estimate use the same calibration as BLE, so treat feet as rougher still.
+The Wi-Fi parsers are unit-tested against sample output, but have not been run on real hardware.
+
 ## Config (optional)
 
 `python main.py --init-config` writes `./anti-gtfo.json` with every default. It is also picked up from the
@@ -138,7 +148,7 @@ about 3 ft away, read the dBm, and adjust `rssi_at_1m` until the distance looks 
   devices that are not Bluetooth, and Bluetooth devices that are connected and silent.
 - Fingerprints can collide (identical devices share one) or split (a device that changes its payload/name).
   Apple/Samsung/Microsoft are fingerprinted by company ID only because their payloads vary per advert.
-- Following detection is a heuristic without location data and will miss a follower who stays out of range.
+- Following detection is a heuristic without location data and will miss a follower who stays out of range. "Surroundings" are guessed from how the visible device set changes; press `n` to mark a move yourself.
 - Default scanning is BLE *active* mode (sends scan requests to read names; still no connections). `--passive`
   uses bleak's passive mode, which is not supported on macOS and needs a recent BlueZ on Linux.
 
@@ -148,9 +158,9 @@ about 3 ft away, read the dBm, and adjust `rssi_at_1m` until the distance looks 
 main.py          entry point         engine.py     adverts → tracks → detectors → alerts
 config.py        defaults + JSON     alerts.py     alert dedupe/history
 ui.py            rich UI + keys      models.py     Advert, fingerprint, Kalman, distance
-scanner/         Source interface; ble.py (bleak), sim.py (--demo), wifi.py (v2 stub)
+scanner/         Source interface; ble.py (bleak), wifi.py (AP scan), sim.py (--demo)
 detectors/       Detector interface; glasses, lingering, following
-survey.py, triangulation.py   v2 stubs
+survey.py, triangulation.py   v2 stubs (not imported anywhere yet)
 tests/           pytest tests/
 ```
 
@@ -160,4 +170,4 @@ UI code changes. To add a detector, subclass `detectors.base.Detector` and regis
 
 ## Roadmap (v2 stubs)
 
-Wi-Fi source (`scanner/wifi.py`), walk-survey heatmap (`survey.py`), multi-ESP32 triangulation (`triangulation.py`).
+Client-device Wi-Fi sniffing (needs monitor mode), walk-survey heatmap (`survey.py`), multi-ESP32 triangulation (`triangulation.py`).

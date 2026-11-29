@@ -138,8 +138,8 @@ def _uuids(t: Track) -> str:
 
 
 class UI:
-    def __init__(self, engine: Engine, source: Source, console: Console | None = None) -> None:
-        self.engine, self.source, self.cfg = engine, source, engine.cfg
+    def __init__(self, engine: Engine, sources: list[Source], console: Console | None = None) -> None:
+        self.engine, self.sources, self.cfg = engine, sources, engine.cfg
         self.console = console or Console()
         self.selected: str | None = None
         self.mode = "list"
@@ -246,15 +246,17 @@ class UI:
         alerts = sum(1 for t in e.active(now) if t.findings and not t.ignored)
         line = Text()
         line.append(" anti-gtfo ", "bold black on cyan")
-        line.append(f"  {self.source.name}: {self.source.status}", "green")
+        for s in self.sources:
+            line.append(f"  {s.name}: {s.status}", "red" if s.error else "green")
         line.append(f"   devices {n_act} active / {len(e.tracks)} seen   adverts {e.total_adverts}")
         line.append(f"   alerts {alerts}", "bold red" if alerts else "dim")
         line.append(f"\n linger: unknown vendor ≥ {c.linger_rssi:.0f} dBm "
                     f"(~{estimate_distance_ft(c.linger_rssi, c.rssi_at_1m, c.path_loss_exponent):.0f} ft) "
                     f"for {c.linger_seconds / 60:.1f} min   epoch {e.env.epoch}   filter {self.filter}   bell {'on' if c.bell else 'off'}", "dim")
-        if self.source.error:
-            line.append(f"\n ⚠ {self.source.error}", "bold red")
-            line.append("  (see README per-OS notes)", "red")
+        for s in self.sources:
+            if s.error:
+                line.append(f"\n ⚠ {s.name}: {s.error}", "bold red")
+                line.append("  (see README per-OS notes)", "red")
         return Panel(line, padding=(0, 1))
 
     def _alerts(self) -> Panel:
