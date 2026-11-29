@@ -5,7 +5,8 @@ from __future__ import annotations
 from alerts import AlertManager
 from config import Config
 from detectors import default_detectors
-from models import Advert, Track, fingerprint, short_uuid
+from classify import classify
+from models import APPLE, Advert, Track, apple_records, fingerprint, short_uuid
 
 
 class EnvTracker:
@@ -28,12 +29,15 @@ class EnvTracker:
             self._close(now, tracks)
 
     def _close(self, now: float, tracks: dict[str, Track]) -> None:
-        cur = self.cur
+        # Crowd fingerprints (many identical devices, e.g. all iPhones) say nothing about place.
+        cur = {fp for fp in self.cur
+               if fp not in tracks or tracks[fp].concurrent_addresses(now) < self.cfg.follow_max_addr}
         if (self.ref and len(cur) >= self.cfg.follow_min_devices
                 and len(cur & self.ref) / len(cur) < self.cfg.follow_overlap):
             self.epoch += 1
             self.ref = set()
         self.ref |= cur
+        cur = self.cur
         for fp in cur:
             t = tracks.get(fp)
             if t:
@@ -67,6 +71,17 @@ class Engine:
         t.manufacturer_ids = tuple(sorted(ad.manufacturer_data))
         t.service_uuids = tuple(sorted({short_uuid(u) for u in ad.service_uuids}))
         t.last_seen, t.rssi_raw = ad.ts, ad.rssi
+        t.rssi_min, t.rssi_max = min(t.rssi_min or ad.rssi, ad.rssi), max(t.rssi_max, ad.rssi)
+        t.mfr_data = ad.manufacturer_data
+        if ad.service_data:
+            t.service_data = {short_uuid(k): v for k, v in ad.service_data.items()}
+        apple = ad.manufacturer_data.get(APPLE)
+        t.apple_types = tuple(sorted(apple_records(apple))) if apple else ()
+        key = (t.name, t.manufacturer_ids, t.service_uuids, t.apple_types,
+               tuple((k, v[:1]) for k, v in t.service_data.items()))
+        if key != t.sigkey:  # reclassify only when the device's shape changes
+            t.sigkey = key
+            t.cls = classify(t, self.cfg.rules)
         t.count += 1
         smoothed = t.kalman.update(ad.rssi, ad.ts)
         t.history.append((ad.ts, smoothed))

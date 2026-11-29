@@ -70,6 +70,7 @@ def main() -> int:
     if args.demo:
         from scanner.sim import DemoSource
         cfg.linger_seconds = min(cfg.linger_seconds, 20)  # make demo alerts appear quickly
+        cfg.tracker_seconds = min(cfg.tracker_seconds, 20)
         cfg.follow_bin, cfg.follow_min_span, cfg.follow_min_env = 4, 20, 2
         source = DemoSource()
     else:

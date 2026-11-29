@@ -13,14 +13,16 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from catalog import APPLE_TYPES, STANDARD_UUIDS
 from config import Config
 from engine import Engine
-from models import Level, Track, estimate_distance_ft, trend_db
+from models import APPLE, Level, Track, apple_records, estimate_distance_ft, trend_db
 from scanner.base import Source
 
 LEVEL_STYLE = {Level.POSSIBLE: "yellow", Level.LIKELY: "dark_orange", Level.STRONG: "bold red"}
 TAGS = {"glasses": "GLASSES", "linger": "LINGER", "follow": "FOLLOW"}
 SPARK = "▁▂▃▄▅▆▇█"
+RISK_STYLE = {"tracker": "magenta", "privacy": "cyan"}
 
 _DIGITS = {
     "0": ["███", "█ █", "█ █", "█ █", "███"], "1": [" █ ", "██ ", " █ ", " █ ", "███"],
@@ -141,6 +143,7 @@ class UI:
         self.console = console or Console()
         self.selected: str | None = None
         self.mode = "list"
+        self.filter = "all"
         self.msg = ""
         self.msg_until = 0.0
         self.started = time.time()
@@ -154,7 +157,19 @@ class UI:
         def key(t: Track):
             top = t.top_finding
             return (-(top.level if top and not t.ignored else 0), t.ignored, -t.rssi)
-        return sorted(self.engine.active(now), key=key)
+        act = self.engine.active(now)
+        if self.filter == "flagged":
+            act = [t for t in act if not t.ignored and (t.findings or (t.cls and t.cls.risk != "none"))]
+        elif self.filter == "unclassified":
+            act = [t for t in act if t.cls is None]
+        elif self.filter != "all":
+            act = [t for t in act if t.cls and t.cls.kind == self.filter]
+        return sorted(act, key=key)
+
+    def filter_options(self, now: float) -> list[str]:
+        act = self.engine.active(now)
+        kinds = sorted({t.cls.kind for t in act if t.cls})
+        return ["all", "flagged", *kinds] + (["unclassified"] if any(t.cls is None for t in act) else [])
 
     def flash(self, text: str, now: float) -> None:
         self.msg, self.msg_until = text, now + 4
@@ -180,6 +195,14 @@ class UI:
                 self.mode = "locator"
         elif k == "esc":
             self.mode = "list"
+        elif k == "e" and (self.mode == "inspect" or fps):
+            if self.mode != "inspect" and fps:
+                self.selected = fps[idx]
+            self.mode = "list" if self.mode == "inspect" else "inspect"
+        elif k == "f":
+            opts = self.filter_options(now)
+            self.filter = opts[(opts.index(self.filter) + 1) % len(opts)] if self.filter in opts else "all"
+            self.selected = None
         elif k == "n":
             self.engine.mark_new_location(now)
             self.flash("marked new location", now)
@@ -210,6 +233,8 @@ class UI:
         parts = [self._header(now)]
         if self.mode == "locator" and self.selected in self.engine.tracks:
             parts.append(self._locator(self.engine.tracks[self.selected], now))
+        elif self.mode == "inspect" and self.selected in self.engine.tracks:
+            parts.append(self._inspect(self.engine.tracks[self.selected], now))
         else:
             parts += [self._alerts(), self._table(now)]
         parts.append(self._footer(now))
@@ -226,7 +251,7 @@ class UI:
         line.append(f"   alerts {alerts}", "bold red" if alerts else "dim")
         line.append(f"\n linger: unknown vendor ≥ {c.linger_rssi:.0f} dBm "
                     f"(~{estimate_distance_ft(c.linger_rssi, c.rssi_at_1m, c.path_loss_exponent):.0f} ft) "
-                    f"for {c.linger_seconds / 60:.1f} min   epoch {e.env.epoch}   bell {'on' if c.bell else 'off'}", "dim")
+                    f"for {c.linger_seconds / 60:.1f} min   epoch {e.env.epoch}   filter {self.filter}   bell {'on' if c.bell else 'off'}", "dim")
         if self.source.error:
             line.append(f"\n ⚠ {self.source.error}", "bold red")
             line.append("  (see README per-OS notes)", "red")
@@ -250,20 +275,23 @@ class UI:
         idx = next((i for i, t in enumerate(rows) if t.fp == self.selected), 0)
         start = min(max(idx - h // 2, 0), max(len(rows) - h, 0))
         tb = Table(box=None, pad_edge=False, header_style="bold", expand=True)
-        for col, kw in [("", {"width": 1}), ("Name", {"max_width": 20}), ("Vendor", {"max_width": 26}),
-                        ("Services", {"max_width": 16}), ("dBm", {"justify": "right", "width": 4}),
+        for col, kw in [("", {"width": 1}), ("Name", {"max_width": 16}), ("Vendor", {"max_width": 20}),
+                        ("Type", {"max_width": 26}), ("Services", {"max_width": 10}), ("dBm", {"justify": "right", "width": 4}),
                         ("ft", {"justify": "right", "width": 4}), ("First", {"width": 8}),
                         ("Seen", {"justify": "right", "width": 5}), ("Conf", {"width": 8}),
-                        ("Flags", {"max_width": 20}), ("FP", {"width": 10})]:
+                        ("Flags", {"max_width": 18}), ("FP", {"width": 10})]:
             tb.add_column(col, no_wrap=True, overflow="ellipsis", **kw)
         for t in rows[start:start + h]:
             top = t.top_finding if not t.ignored else None
-            style = LEVEL_STYLE.get(top.level, "") if top else ("dim" if t.ignored else "")
+            risk = t.cls.risk if t.cls else "none"
+            style = (LEVEL_STYLE.get(top.level, "") if top else
+                     "dim" if t.ignored else RISK_STYLE.get(risk, ""))
             g = t.findings.get("glasses")
-            tags = " ".join(TAGS[k] for k in t.findings) if not t.ignored else "ignored"
+            tags = " ".join([*(TAGS[k] for k in t.findings), *([risk.upper()] if risk != "none" else [])]) \
+                if not t.ignored else "ignored"
             ft = self.ft(t)
-            row = ["▶" if t.fp == self.selected else "", t.name or "—", _vendor(self.cfg, t), _uuids(t),
-                   f"{t.rssi:.0f}", f"{ft:.0f}" if ft < 100 else ">99",
+            row = ["▶" if t.fp == self.selected else "", t.name or "—", _vendor(self.cfg, t),
+                   t.cls.label if t.cls else "—", _uuids(t), f"{t.rssi:.0f}", f"{max(ft, 1):.0f}" if ft < 100 else ">99",
                    time.strftime("%H:%M:%S", time.localtime(t.first_seen)),
                    f"{max(now - t.last_seen, 0):.0f}s", g.level.label if g and not t.ignored else "",
                    tags, t.fp]
@@ -308,13 +336,48 @@ class UI:
         )
         return Panel(body, title="locator — walk toward the device; closer = warmer", title_align="left")
 
+    def _inspect(self, t: Track, now: float) -> Panel:
+        c = self.cfg
+        g = Table.grid(padding=(0, 2))
+        g.add_column(style="bold cyan", no_wrap=True)
+        g.add_column(overflow="fold")
+        cls = t.cls
+        g.add_row("Name", t.name or "— (not broadcast)")
+        g.add_row("Fingerprint", t.fp + ("   (add to config \"ignore\" to hide your own)" if not t.ignored else "   [ignored]"))
+        g.add_row("Looks like", f"{cls.label}   [{cls.kind}, risk: {cls.risk}]" if cls else "unclassified")
+        if cls and cls.note:
+            g.add_row("Note", Text(cls.note, RISK_STYLE.get(cls.risk, "")))
+        g.add_row("Vendors", ", ".join(f"0x{i:04X} {c.vendor_name(i) or 'unknown'}" for i in t.manufacturer_ids) or "none broadcast")
+        for f in t.findings.values():
+            g.add_row("Finding", Text(f"[{f.level.label.upper()}] {f.title}: {'; '.join(f.reasons)}",
+                                      LEVEL_STYLE.get(f.level, "")))
+        dur = max(t.last_seen - t.first_seen, 1)
+        g.add_row("Signal", f"{t.rssi:.0f} dBm smoothed (raw {t.rssi_raw}, range {t.rssi_min}..{t.rssi_max}) "
+                            f"≈ {self.ft(t):.0f} ft")
+        g.add_row("Activity", f"{t.count} adverts, ~{t.count / dur:.1f}/s; first "
+                              f"{time.strftime('%H:%M:%S', time.localtime(t.first_seen))}, last {now - t.last_seen:.0f}s ago; "
+                              f"{t.concurrent_addresses(now)} address(es) now; "
+                              f"{sum(1 for h in t.epochs.values() if h >= 2)} location epoch(s)")
+        for u in t.service_uuids:
+            g.add_row("Service", f"{u.upper() if len(u) == 4 else u}  {STANDARD_UUIDS.get(u.upper(), '')}")
+        for cid, p in t.mfr_data.items():
+            g.add_row(f"Mfr 0x{cid:04X}", p.hex(" "))
+            if cid == APPLE:
+                names = [f"0x{k:02X} {APPLE_TYPES.get(k, '?')}" for k in apple_records(p)]
+                g.add_row("  Apple types", ", ".join(names))
+        for u, p in t.service_data.items():
+            g.add_row(f"Svc data {u.upper()}", p.hex(" "))
+        if cls and cls.risk == "privacy":
+            g.add_row("Limits", "Bluetooth adverts cannot show what the app does with your location or data.")
+        return Panel(g, title="inspect", title_align="left")
+
     def _footer(self, now: float) -> Text:
         if now < self.msg_until:
             return Text(" " + self.msg, "bold cyan")
-        keys = ("↑↓ select  enter locator  n new-location  i ignore  b bell  "
+        keys = ("↑↓ select  enter locator  e inspect  f filter  n new-location  i ignore  b bell  "
                 "[ ] close-dBm  - = linger-time  q quit")
-        if self.mode == "locator":
-            keys = "esc/enter back  ↑↓ other device  q quit"
+        if self.mode in ("locator", "inspect"):
+            keys = "esc back  ↑↓ other device  e inspect  enter locator  q quit"
         return Text(" " + keys, "dim")
 
     # -- main loop ---------------------------------------------------------------

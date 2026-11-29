@@ -49,6 +49,38 @@ class Advert:
     service_data: dict[str, bytes] = field(default_factory=dict)
 
 
+APPLE = 0x004C
+# Apple Continuity message types that define a device *class*, highest priority first.
+_APPLE_CLASSES = ((0x12, "findmy"), (0x07, "pods"), (0x0B, "watch"), (0x09, "airplay"), (0x02, "ibeacon"))
+
+
+def apple_records(payload: bytes) -> dict[int, bytes]:
+    """Parse Apple's type/length/value chain into {type: record}."""
+    out: dict[int, bytes] = {}
+    i = 0
+    while i + 2 <= len(payload):
+        ln = payload[i + 1]
+        if i + 2 + ln > len(payload):
+            break
+        out[payload[i]] = payload[i:i + 2 + ln]
+        i += 2 + ln
+    return out
+
+
+def merge_apple(old: bytes, new: bytes) -> bytes:
+    """Union of Continuity records seen from one address (devices alternate types)."""
+    recs = apple_records(old)
+    recs.update(apple_records(new))
+    return b"".join(recs[k] for k in sorted(recs)) or new
+
+
+def apple_class(types) -> str:
+    for t, name in _APPLE_CLASSES:
+        if t in types:
+            return name
+    return "dev"
+
+
 def fingerprint(ad: Advert, chatty_manufacturers: frozenset[int] = frozenset()) -> str:
     """Stable ID from the advert payload shape — deliberately NOT the MAC.
 
@@ -58,7 +90,9 @@ def fingerprint(ad: Advert, chatty_manufacturers: frozenset[int] = frozenset()) 
     """
     parts: list[str] = []
     for cid in sorted(ad.manufacturer_data):
-        if cid in chatty_manufacturers:
+        if cid == APPLE:
+            parts.append(f"m{cid:04x}:{apple_class(apple_records(ad.manufacturer_data[cid]))}")
+        elif cid in chatty_manufacturers:
             parts.append(f"m{cid:04x}")
         else:
             p = ad.manufacturer_data[cid]
@@ -128,6 +162,14 @@ class Track:
     state: dict = field(default_factory=dict)  # per-detector scratch space
     findings: dict[str, Finding] = field(default_factory=dict)
     ignored: bool = False
+    # latest raw material, for classification & the inspect view
+    mfr_data: dict = field(default_factory=dict)       # company id -> payload
+    service_data: dict = field(default_factory=dict)   # short uuid -> payload
+    apple_types: tuple = ()
+    cls: object = None                                 # classify.Classification | None
+    sigkey: tuple = ()
+    rssi_min: int = 0
+    rssi_max: int = -200
 
     @property
     def rssi(self) -> float:
