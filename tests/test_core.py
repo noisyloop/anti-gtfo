@@ -173,3 +173,45 @@ def test_tracker_lingers_sooner_and_follows_with_two_epochs():
 def test_custom_catalog_rule_first():
     cfg = Config({"catalog": [{"label": "My Gadget", "kind": "other", "manufacturer_id": "0x0075"}]})
     assert feed(Engine(cfg), mfr={0x0075: b"\x01"}).cls.label == "My Gadget"
+
+
+def test_following_when_a_bin_straddles_the_move():
+    cfg = Config({"following": {"bin_seconds": 10, "min_span_seconds": 60}, "tracker": {"follow_min_environments": 2}})
+    e = Engine(cfg)
+    now = 0.0
+
+    def bin_(names):
+        nonlocal now
+        for n in names:
+            e.ingest(Advert(now, n, -70, n))
+        e.ingest(Advert(now, "F", -60, None, {0xBEEF: b"\x01"}))
+        now += 10
+        e.tick(now)
+
+    old = [f"old{i}" for i in range(8)]
+    new = [f"new{i}" for i in range(8)]
+    for _ in range(3):
+        bin_(old)
+    bin_(old + new)  # straddling bin
+    for _ in range(3):
+        bin_(new)
+    assert e.env.epoch == 1
+    f = next(t for t in e.tracks.values() if t.manufacturer_ids == (0xBEEF,))
+    assert sum(1 for h in f.epochs.values() if h >= 2) == 2
+
+
+def test_wifi_parsers():
+    from scanner.wifi import parse_airport, parse_netsh, parse_nmcli
+    assert parse_nmcli("AA\\:BB\\:CC\\:DD\\:EE\\:FF:My\\:Net:80\n") == [("AA:BB:CC:DD:EE:FF", "My:Net", -60)]
+    netsh = ("SSID 1 : Home\n    Authentication : WPA2\n    BSSID 1                 : aa:bb:cc:dd:ee:ff\n"
+             "         Signal             : 70%\n")
+    assert parse_netsh(netsh) == [("aa:bb:cc:dd:ee:ff", "Home", -65)]
+    ap = "                            SSID BSSID             RSSI CHANNEL\n                          Cafe aa:bb:cc:dd:ee:01 -61  6       Y  US WPA2\n"
+    assert parse_airport(ap) == [("aa:bb:cc:dd:ee:01", "Cafe", -61)]
+
+
+def test_wifi_ap_flows_through_engine():
+    e = Engine(Config())
+    e.ingest(Advert(1.0, "wifi:aa:bb:cc:dd:ee:ff", -40, "FreeCam-1234", {}, ("wifi-aabbcc",)))
+    t = only(e)
+    assert t.name == "FreeCam-1234" and t.service_uuids == ("wifi-aabbcc",)

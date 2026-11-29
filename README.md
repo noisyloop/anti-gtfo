@@ -1,13 +1,34 @@
 # anti-gtfo
 
-A small, local, **passive BLE counter-surveillance scanner** for personal safety. It listens to
-Bluetooth Low Energy advertisements around you and highlights devices that look like smart glasses,
-unknown devices that sit close to you for a long time, and devices that keep turning up as you move.
+A small, local **counter-surveillance scanner** for personal safety. It listens to Bluetooth Low Energy
+(BLE) advertisements, and optionally nearby Wi-Fi access points, and highlights:
 
-- No API, no account, no network. It only talks to your OS Bluetooth stack (via [`bleak`](https://github.com/hbldh/bleak)).
+- devices that look like **smart glasses**,
+- **trackers** (AirTag / Find My, Tile, Google, Samsung) that stay close or keep turning up as you move,
+- **unknown devices** that sit very close to you for a long time,
+- anything **following you** across different places.
+
+It also labels every device it sees (TV, watch, toothbrush, ...) and has an inspect view for checking
+your own gear.
+
+- No API, no account, no network. It talks to your OS Bluetooth stack (via [`bleak`](https://github.com/hbldh/bleak))
+  and, with `--wifi`, your OS Wi-Fi scan tool.
 - Never connects to, pairs with, or writes to any device.
 - No database. Scan data lives in memory and is wiped on exit. The only file it will ever write is an
   optional config, and only if you run `--init-config`.
+
+### What it is for, and what it is not
+
+The **behavior** detections (following, lingering, tracker close by, glasses signals) are the protective
+part. The **device labels** are for identification and inspection only: more labels do not make you safer.
+It cannot see what a device or its app does with your data. A toothbrush that sends your location to a
+server does so over your phone's internet connection, which a Bluetooth scanner never sees. For that,
+audit app permissions and watch network traffic (router/DNS logs).
+
+### Status
+
+Unit-tested (`pytest tests`) and exercised with `--demo`. It has **not** been run against real Bluetooth or
+Wi-Fi hardware yet, so expect rough edges on first use per OS. Some catalog signatures are unverified.
 
 ## Install
 
@@ -20,6 +41,7 @@ python main.py
 ```
 
 Try it without Bluetooth hardware: `python main.py --demo` (simulated devices and alerts).
+Add nearby Wi-Fi access points: `python main.py --wifi` (see the Wi-Fi section).
 
 ### Per-OS notes
 
@@ -38,7 +60,7 @@ terminal (Windows Terminal recommended) for the live UI.
 
 ```
 python main.py [--config FILE] [--close-rssi -50] [--linger-seconds 120] [--bell]
-               [--passive] [--adapter hci0] [--demo] [--init-config]
+               [--wifi | --wifi-only] [--passive] [--adapter hci0] [--demo] [--init-config]
 ```
 
 | Key | Action |
@@ -55,7 +77,7 @@ python main.py [--config FILE] [--close-rssi -50] [--linger-seconds 120] [--bell
 | q / Ctrl-C | quit (memory wiped) |
 
 The table shows name, manufacturer ID + vendor, service UUIDs, smoothed RSSI, estimated distance in **feet**,
-first/last seen, glasses confidence (possible / likely / strong), flags (GLASSES / LINGER / FOLLOW), and the
+first/last seen, glasses confidence (possible / likely / strong), a Type label, flags (GLASSES / LINGER / FOLLOW / TRACKER / PRIVACY), and the
 device **fingerprint** (FP).
 
 ### Detections
@@ -89,6 +111,16 @@ partly verified. Add or override rules under `"catalog"` in the config (yours ar
 **What this can't tell you:** a Bluetooth advert shows a device exists and what it claims to be. It cannot
 show whether its app sends your location or data anywhere. For that, check the app's permissions and
 your network traffic.
+
+### Wi-Fi (`--wifi`, `--wifi-only`)
+
+Adds nearby Wi-Fi **access points** (routers, phone hotspots, IoT/camera setup APs) as devices, using the
+OS scan tool: `nmcli` on Linux (NetworkManager), `netsh wlan` on Windows, `airport -s` on macOS (removed
+in macOS 14.4+, so it may not work there). No monitor mode or root. It cannot see client devices (phones,
+laptops) on a network. Detections work the same: an unknown AP that stays very close, or an AP/hotspot
+that keeps appearing across places. Your own router will look "lingering": add its FP to `ignore`.
+Wi-Fi signal and the feet estimate use the same calibration as BLE, so treat feet as rougher still.
+The Wi-Fi parsers are unit-tested against sample output, but have not been run on real hardware.
 
 ## Config (optional)
 
@@ -138,7 +170,7 @@ about 3 ft away, read the dBm, and adjust `rssi_at_1m` until the distance looks 
   devices that are not Bluetooth, and Bluetooth devices that are connected and silent.
 - Fingerprints can collide (identical devices share one) or split (a device that changes its payload/name).
   Apple/Samsung/Microsoft are fingerprinted by company ID only because their payloads vary per advert.
-- Following detection is a heuristic without location data and will miss a follower who stays out of range.
+- Following detection is a heuristic without location data and will miss a follower who stays out of range. "Surroundings" are guessed from how the visible device set changes; press `n` to mark a move yourself.
 - Default scanning is BLE *active* mode (sends scan requests to read names; still no connections). `--passive`
   uses bleak's passive mode, which is not supported on macOS and needs a recent BlueZ on Linux.
 
@@ -148,9 +180,9 @@ about 3 ft away, read the dBm, and adjust `rssi_at_1m` until the distance looks 
 main.py          entry point         engine.py     adverts → tracks → detectors → alerts
 config.py        defaults + JSON     alerts.py     alert dedupe/history
 ui.py            rich UI + keys      models.py     Advert, fingerprint, Kalman, distance
-scanner/         Source interface; ble.py (bleak), sim.py (--demo), wifi.py (v2 stub)
+scanner/         Source interface; ble.py (bleak), wifi.py (AP scan), sim.py (--demo)
 detectors/       Detector interface; glasses, lingering, following
-survey.py, triangulation.py   v2 stubs
+survey.py, triangulation.py   v2 stubs (not imported anywhere yet)
 tests/           pytest tests/
 ```
 
@@ -160,4 +192,4 @@ UI code changes. To add a detector, subclass `detectors.base.Detector` and regis
 
 ## Roadmap (v2 stubs)
 
-Wi-Fi source (`scanner/wifi.py`), walk-survey heatmap (`survey.py`), multi-ESP32 triangulation (`triangulation.py`).
+Client-device Wi-Fi sniffing (needs monitor mode), walk-survey heatmap (`survey.py`), multi-ESP32 triangulation (`triangulation.py`).

@@ -24,6 +24,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--config", help="path to JSON config (default: ./anti-gtfo.json or user config dir)")
     p.add_argument("--init-config", action="store_true", help="write a default ./anti-gtfo.json and exit")
     p.add_argument("--demo", action="store_true", help="simulated devices, no Bluetooth needed")
+    p.add_argument("--wifi", action="store_true", help="also scan nearby Wi-Fi access points")
+    p.add_argument("--wifi-only", action="store_true", help="scan Wi-Fi access points only (no Bluetooth)")
     p.add_argument("--passive", action="store_true", help="use bleak passive scanning (not supported everywhere)")
     p.add_argument("--adapter", help="Linux only: adapter name, e.g. hci1")
     p.add_argument("--close-rssi", type=float, help="lingering RSSI threshold in dBm (default -50)")
@@ -32,16 +34,16 @@ def parse_args(argv=None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-async def amain(engine: Engine, source) -> None:
-    ui = UI(engine, source)
+async def amain(engine: Engine, sources: list) -> None:
+    ui = UI(engine, sources)
 
     async def ticker() -> None:
         while True:
             engine.tick(time.time())
             await asyncio.sleep(0.5)
 
-    tasks = [asyncio.create_task(source.run(engine.ingest)), asyncio.create_task(ticker()),
-             asyncio.create_task(ui.run())]
+    tasks = [*(asyncio.create_task(s.run(engine.ingest)) for s in sources),
+             asyncio.create_task(ticker()), asyncio.create_task(ui.run())]
     done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     for t in pending:
         t.cancel()
@@ -67,30 +69,37 @@ def main() -> int:
     if args.passive:
         cfg.scan_mode = "passive"
 
+    sources: list = []
     if args.demo:
         from scanner.sim import DemoSource
         cfg.linger_seconds = min(cfg.linger_seconds, 20)  # make demo alerts appear quickly
         cfg.tracker_seconds = min(cfg.tracker_seconds, 20)
         cfg.follow_bin, cfg.follow_min_span, cfg.follow_min_env = 4, 20, 2
-        source = DemoSource()
+        sources.append(DemoSource())
     else:
-        try:
-            from scanner.ble import BleSource
-        except ImportError:
-            print("bleak is not installed: pip install -r requirements.txt", file=sys.stderr)
-            return 1
-        source = BleSource(cfg.scan_mode, args.adapter)
+        if not args.wifi_only:
+            try:
+                from scanner.ble import BleSource
+            except ImportError:
+                print("bleak is not installed: pip install -r requirements.txt", file=sys.stderr)
+                return 1
+            sources.append(BleSource(cfg.scan_mode, args.adapter))
+        if args.wifi or args.wifi_only:
+            from scanner.wifi import WifiSource
+            sources.append(WifiSource())
 
     engine = Engine(cfg)
     try:
-        asyncio.run(amain(engine, source))
+        asyncio.run(amain(engine, sources))
     except KeyboardInterrupt:
         pass
     n = len(engine.tracks)
     engine.tracks.clear()
     print(f"anti-gtfo: exited; {n} tracked fingerprints wiped from memory.")
-    if source.error:
-        print(f"scanner error: {source.error}")
+    errors = [s for s in sources if s.error]
+    if errors:
+        for s in errors:
+            print(f"{s.name} error: {s.error}")
         print(HINTS.get(sys.platform if sys.platform in HINTS else "linux", ""))
     return 0
 
